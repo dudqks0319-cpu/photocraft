@@ -106,7 +106,17 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             };
         }
         ui.add(egui::Slider::new(&mut shelf.strength,0..=100).text("색 보정 강도"));
-        ui.small("현재 창에서만 보관 · 선택 영역 복사 사용 · 8비트 RGBA");
+        if !shelf.pieces.is_empty() || shelf.sample.is_some() {
+            ui.menu_button("보관함 비우기", |ui| {
+                if ui.button("조각과 색상 표본 모두 삭제").clicked() {
+                    shelf.pieces.clear();
+                    shelf.sample = None;
+                    shelf.message.clear();
+                    ui.close();
+                }
+            });
+        }
+        ui.small("임시 보관 · 복사 시 클립보드 변경 가능 · 8비트 RGBA");
     });
     let mut remove = None;
     ui.horizontal_wrapped(|ui| {
