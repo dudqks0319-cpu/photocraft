@@ -14,6 +14,8 @@ mod control;
 pub(crate) mod doc_queries;
 pub(crate) mod files;
 pub(crate) use files::ensure_memory_to_save;
+mod easy_ko;
+mod shelf;
 mod frame;
 pub(crate) mod framework;
 mod gpu;
