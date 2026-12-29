@@ -148,6 +148,21 @@ pub(super) fn capture(app: &PhotocraftApp) -> Result<Piece, String> {
     Ok(Piece { width: width as u32, height: height as u32, pixels: Arc::new(bytes), preview: None, face: None, repair: None })
 }
 
+fn refine(app: &mut PhotocraftApp) -> Result<(), String> {
+    masked(app).ok_or("사진 마스크를 선택하세요.")?;
+    let size = app.session.active().ok_or("사진을 열어 주세요.")?.doc.size;
+    if size.area() > 16_000_000 {
+        return Err("자동 경계 보정은 1,600만 화소까지 지원합니다.".into());
+    }
+    let radius = (size.width.max(size.height) / 400).clamp(2, 10);
+    app.run(
+        "select.refineEdge",
+        json!({"target":"mask","output":"layerMask","radius":radius,
+        "smartRadius":true,"feather":0.35,"contrast":8,"decontaminate":false}),
+    )
+    .map(|_| ())
+}
+
 pub(super) fn controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, shelf: &mut super::Shelf) {
     if masked(app).is_none() {
         return;
@@ -159,7 +174,11 @@ pub(super) fn controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, shelf: &mut s
                 shelf.message = fill(app, restore).map_or_else(|e| e, |()| "마스크를 수정했어요. 선택 해제 후 결과를 확인하세요.".into());
             }
         }
-        if ui.button("머리카락 다듬기").clicked() {
+        if ui.button("경계 자동 보정").on_hover_text("사진의 색과 밝기를 기준으로 마스크 전체 경계를 다듬어요. 실행 취소로 비교할 수 있어요.").clicked()
+        {
+            shelf.message = refine(app).map_or_else(|e| e, |()| "전체 경계를 보정했어요. 실행 취소와 다시 실행으로 비교하세요.".into());
+        }
+        if ui.button("경계 직접 다듬기").on_hover_text("가장자리 다듬기 브러시로 머리카락 주변을 칠하세요.").clicked() {
             app.ui.mask_target = true;
             app.sync_mask_targets();
             if let Err(e) = crate::menus::invoke(app, ui.ctx(), "select.selectAndMask", crate::select_mask_ui::on_mask_params()) {
@@ -261,6 +280,15 @@ mod tests {
         let before = capture(&app).unwrap();
         assert_eq!((before.width, before.height), (piece.width, piece.height));
         assert!(before.pixels.chunks_exact(4).zip(piece.pixels.chunks_exact(4)).all(|(p, q)| p[3].abs_diff(q[3]) <= 1));
+        select(&mut app, 4, 8);
+        let original_pixels = masked(&app).unwrap().surface().unwrap().generation();
+        refine(&mut app).unwrap();
+        let refined = capture(&app).unwrap();
+        assert!(refined.width > 300 && refined.height > 300);
+        assert_ne!(refined.pixels, before.pixels);
+        assert_eq!(masked(&app).unwrap().surface().unwrap().generation(), original_pixels);
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(capture(&app).unwrap().pixels, before.pixels);
         select(&mut app, 4, 8);
         fill(&mut app, true).unwrap();
         select(&mut app, 200, 10);
