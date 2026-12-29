@@ -18,6 +18,20 @@ func separate(_ width: Int, _ height: Int, target: CGRect?) throws {
                            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     else { exit(2) }
     let handler = VNImageRequestHandler(cgImage: cg)
+    if CommandLine.arguments.last == "anchors" {
+        let request = VNDetectFaceLandmarksRequest()
+        try handler.perform([request])
+        guard let faces = request.results, faces.count == 1, let marks = faces[0].landmarks else { exit(7) }
+        func center(_ region: VNFaceLandmarkRegion2D?) -> CGPoint? {
+            guard let points = region?.pointsInImage(imageSize: CGSize(width: width, height: height)), !points.isEmpty else { return nil }
+            let sum = points.reduce(CGPoint.zero) { CGPoint(x: $0.x + $1.x, y: $0.y + $1.y) }
+            return CGPoint(x: sum.x / CGFloat(points.count), y: CGFloat(height) - sum.y / CGFloat(points.count))
+        }
+        guard let a = center(marks.leftEye), let b = center(marks.rightEye), let mouth = center(marks.outerLips) else { exit(7) }
+        let anchors = (a.x < b.x ? [a, b, mouth] : [b, a, mouth]).flatMap { [Float($0.x), Float($0.y)] }
+        try FileHandle.standardOutput.write(contentsOf: anchors.withUnsafeBytes { Data($0) })
+        return
+    }
     let faces = VNDetectFaceRectanglesRequest()
     if CommandLine.arguments.count == 4 {
         try handler.perform([faces])
@@ -139,7 +153,7 @@ func separate(_ width: Int, _ height: Int, target: CGRect?) throws {
 }
 
 alarm(45)
-guard ([3,7].contains(CommandLine.arguments.count) || (CommandLine.arguments.count == 4 && CommandLine.arguments[3] == "hair")), let w = Int(CommandLine.arguments[1]), let h = Int(CommandLine.arguments[2]),
+guard ([3,7].contains(CommandLine.arguments.count) || (CommandLine.arguments.count == 4 && ["hair", "anchors"].contains(CommandLine.arguments[3]))), let w = Int(CommandLine.arguments[1]), let h = Int(CommandLine.arguments[2]),
       w > 0, h > 0, w <= 32768, h <= 32768, w * h <= 16_000_000 else { exit(2) }
 if #available(macOS 14, *) {
     var target: CGRect?

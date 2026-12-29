@@ -1,4 +1,6 @@
 //! Local photo repairs. Compute on a snapshot, commit one undo step only to its unchanged target.
+#[cfg(target_os = "macos")]
+mod pose;
 use super::{PhotocraftApp, Shelf};
 use photocraft_algo::selection::{mask_from_surface, mask_to_surface, rgba8_image};
 use photocraft_color::PixelFormat;
@@ -17,6 +19,8 @@ struct Target {
 enum Output {
     Hair(Surface, usize),
     Patch(Surface),
+    #[cfg(target_os = "macos")]
+    Face(Surface, (photocraft_engine::Opening, u64)),
 }
 type Answer = Result<Output, String>;
 pub(super) struct Job {
@@ -63,18 +67,23 @@ fn target(app: &PhotocraftApp, hair: bool) -> Result<Target, String> {
 fn start(app: &PhotocraftApp, ctx: egui::Context, hair: bool) -> Result<Pending, String> {
     let t = target(app, hair)?;
     let doc = app.session.active().ok_or("사진을 열어 주세요.")?.doc.clone();
+    enqueue(t, ctx, move |flag| {
+        if hair {
+            let helper = std::env::current_exe().map(|p| p.with_file_name("PortraitMask")).map_err(|e| e.to_string());
+            helper.and_then(|p| detect(&doc, t.layer, &p))
+        } else {
+            patch(&doc, t.layer, &|| flag.load(std::sync::atomic::Ordering::Relaxed))
+        }
+    })
+}
+fn enqueue(t: Target, ctx: egui::Context, work: impl FnOnce(&std::sync::atomic::AtomicBool) -> Answer + Send + 'static) -> Result<Pending, String> {
     let (tx, rx) = mpsc::sync_channel(1);
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = cancel.clone();
     std::thread::Builder::new()
         .name("studio-retouch".into())
         .spawn(move || {
-            let result = if hair {
-                let helper = std::env::current_exe().map(|p| p.with_file_name("PortraitMask")).map_err(|e| e.to_string());
-                helper.and_then(|p| detect(&doc, t.layer, &p))
-            } else {
-                patch(&doc, t.layer, &|| flag.load(std::sync::atomic::Ordering::Relaxed))
-            };
+            let result = work(&flag);
             let _ = tx.send(result);
             ctx.request_repaint();
         })
@@ -99,6 +108,22 @@ fn apply(app: &mut PhotocraftApp, t: Target, out: Output) -> Result<String, Stri
                 })
                 .map_err(|e| e.to_string())?;
             format!("머리 주변 경계 {n}픽셀을 보정했어요. 실행 취소로 비교하세요.")
+        }
+        #[cfg(target_os = "macos")]
+        Output::Face(surface, (opening, revision)) => {
+            if !app.session.documents().iter().any(|st| st.opening == opening && st.revision == revision) {
+                return Err("얼굴 사진이 바뀌어 적용하지 않았어요.".into());
+            }
+            app.session
+                .edit("다른 사진 얼굴 합성", move |doc, active| {
+                    let layer = Layer::new("얼굴 합성 · 눈과 입 정렬", LayerContent::Raster(surface));
+                    *active = Some(doc.insert_above(Some(t.layer), layer));
+                    Ok(())
+                })
+                .map_err(|e| e.to_string())?;
+            app.ui.mask_target = false;
+            app.sync_mask_targets();
+            "얼굴을 새 레이어에 맞췄어요. 실행 취소로 비교하거나 위치를 조정하세요.".into()
         }
         Output::Patch(surface) => {
             target(app, false)?;
@@ -146,6 +171,8 @@ pub(super) fn controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, shelf: &mut S
         return;
     }
     ui.horizontal_wrapped(|ui| {
+        #[cfg(target_os = "macos")]
+        pose::menu(app, ui, shelf);
         #[cfg(target_os = "macos")]
         if app.session.active().is_some_and(|st| st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.mask.is_some()))
             && ui.button("머리카락 자동 감지").on_hover_text("얼굴 주변에서 머리색과 배경색을 분석해 마스크 가장자리만 보정합니다.").clicked()
