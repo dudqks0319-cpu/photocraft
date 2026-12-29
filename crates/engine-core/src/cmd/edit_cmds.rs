@@ -245,7 +245,7 @@ fn active_id(s: &Session) -> Result<LayerId> {
 /// selected or no selection, already in the clip's format) is shared copy-on-write, so a plain
 /// Copy or Select All, Copy costs a pointer per tile; only the other tiles are read and written,
 /// one at a time, instead of the whole area as one `f32` buffer.
-fn lift(src: &Surface, sel: Option<&Surface>, canvas: Rect) -> Result<Clip> {
+pub fn lift(src: &Surface, sel: Option<&Surface>, canvas: Rect) -> Result<Clip> {
     lift_checked(src, sel, canvas, &|| Ok(()))
 }
 

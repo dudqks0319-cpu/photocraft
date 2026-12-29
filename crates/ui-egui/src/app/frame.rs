@@ -262,11 +262,6 @@ impl PhotocraftApp {
         }
         // Home is only the menu bar and the Home content; the saved panel prefs are untouched.
         let home = self.home_screen_up();
-        let easy_ko = if self.ui.view.screen_mode == craft::ui::shell::ScreenMode::Standard {
-            super::easy_ko::bar(self, ui)
-        } else {
-            false
-        };
         let panels_on = &self.ui.panels;
         let (menu_bar, options_bar) = (panels_on.menu_bar, panels_on.options_bar);
         // The shell binds a copy of the options bar's place; a grip drop writes it, and it goes back through the
@@ -322,15 +317,20 @@ impl PhotocraftApp {
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.
                 canvas::document_area::each_pass(app, ui.ctx());
                 app.framework.windows.note_main(ui);
-                if home {
-                    canvas::document_area(app, ui);
-                } else {
-                    // Shift+Tab hides the panels and keeps the tools: the toolbar is a panel of the dock.
-                    let panels_hidden = easy_ko || cx.shell().is_some_and(|shell| shell.panels_hidden());
-                    // Edit › Search takes the end edge at full height, and the dock lays out in what it leaves (#26535).
-                    let room = crate::palette::dock(app, ui);
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| crate::panel_docking::show(app, ui, panels_hidden));
-                }
+                // The shell paints its own background. Reserve the studio rows inside its body,
+                // then give the document and the dock only the remaining rectangle.
+                let easy_ko = app.ui.view.screen_mode == craft::ui::shell::ScreenMode::Standard && super::easy_ko::bar(app, ui);
+                let remaining = ui.available_rect_before_wrap();
+                ui.scope_builder(egui::UiBuilder::new().max_rect(remaining), |ui| {
+                    ui.shrink_clip_rect(remaining);
+                    if home {
+                        canvas::document_area(app, ui);
+                    } else {
+                        let panels_hidden = easy_ko || cx.shell().is_some_and(|shell| shell.panels_hidden());
+                        let room = crate::palette::dock(app, ui);
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| crate::panel_docking::show(app, ui, panels_hidden));
+                    }
+                });
                 transform_tool::apply_waiting_warp(app);
                 notices::show(app, ui);
                 smart_svg_ui::host(app, &ui.ctx().clone());

@@ -1009,6 +1009,38 @@ fn ui_fonts(ctx: &egui::Context, ui_language: &str) -> UiFonts<'static> {
     add("Inter-SemiBold", bundled(photocraft_text::fonts::INTER_SEMIBOLD.as_slice()), std::slice::from_ref(&semibold));
     add("JetBrainsMono", bundled(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.as_slice()), std::slice::from_ref(&monospace));
     add("Inter", bundled(photocraft_text::fonts::INTER_REGULAR.as_slice()), &[proportional.clone(), medium.clone(), semibold.clone()]);
+    // The studio always draws Hangul, including on the first frame before on-demand fonts load.
+    #[cfg(target_os = "macos")]
+    {
+        use photocraft_text::cjk::{self, CjkScript};
+        fn face(script: CjkScript) -> Option<FontData> {
+            cjk::font_files(script).into_iter().find_map(|file| {
+                let bytes = std::fs::read(file.path).ok()?;
+                let index = cjk::face_index_for_family_checked(&bytes, &file.family)?;
+                if !cjk::font_face_is_readable(&bytes, index) {
+                    return None;
+                }
+                let mut data = FontData::from_owned(bytes);
+                data.index = index;
+                Some(data)
+            })
+        }
+        // Menu labels can change a frame before the new language's font stack is active.
+        // Share the font bytes across windows and re-installs.
+        static FACES: std::sync::LazyLock<[Option<FontData>; 3]> = std::sync::LazyLock::new(|| {
+            [CjkScript::Korean, CjkScript::Japanese, CjkScript::SimplifiedChinese].map(face)
+        });
+        let order = match ui_language {
+            "ja" => [1, 0, 2],
+            "zh-hans" | "zh-hant" => [2, 0, 1],
+            _ => [0, 1, 2],
+        };
+        for i in order {
+            if let Some(data) = &FACES[i] {
+                add(["Studio Hangul", "Studio Japanese", "Studio Chinese"][i], Some(data.clone()), &[proportional.clone(), medium.clone(), semibold.clone()]);
+            }
+        }
+    }
     // The monochrome emoji face egui's `default_fonts` would add; the last resort after the system fonts.
     let mut emoji = Emoji::default();
     emoji.monochrome = craft::ui::fonts::noto_emoji();

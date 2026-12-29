@@ -25,7 +25,7 @@ fn tools(app: &mut PhotocraftApp, ui: &mut egui::Ui, items: &[(&str, Tool)]) {
 }
 
 pub(super) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
-    let key = egui::Id::new("photocraft.easy.ko");
+    let key = egui::Id::unique("photocraft.easy.ko");
     let (mut easy, mut tab) = ui.ctx().data(|d| d.get_temp::<(bool, usize)>(key)).unwrap_or((true, 0));
     ui.horizontal_wrapped(|ui| {
         ui.strong("사진 작업실");
@@ -58,7 +58,7 @@ pub(super) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
                 tools(app, ui, &[("위치 이동", Tool::Move)]);
                 buttons(app, ui, &[("붙여넣기", "edit.paste"), ("크기·각도 조절", "edit.freeTransform"),
                     ("선택 부분만 보이기", "layer.layerMask.revealSelection"), ("색상 일치", "image.adjustments.matchColor")]);
-                ui.label("다른 사진에서 선택 복사 후 배경 탭에서 붙여넣으세요.");
+                ui.label("아래 조각을 눌러 붙인 뒤 위치와 그림자를 조절하세요.");
             }
             2 => {
                 buttons(app, ui, &[("빈 레이어 추가", "layer.new.layer")]);
@@ -75,7 +75,7 @@ pub(super) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
                 ("흐리게", Tool::Blur), ("선명하게", Tool::Sharpen), ("밝게", Tool::Dodge), ("어둡게", Tool::Burn), ("자르기", Tool::Crop)]),
         });
     }
-    if easy && matches!(tab, 0 | 1 | 3) && app.session.active().is_some() { super::shelf::show(app, ui); }
+    if easy && matches!(tab, 0 | 1 | 3) && app.session.active().is_some() { super::shelf::show(app, ui, tab); }
     ui.ctx().data_mut(|d| d.insert_temp(key, (easy, tab)));
     easy
 }

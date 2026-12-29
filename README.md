@@ -1,3 +1,13 @@
+## PhotoCraft Studio · 한국어 사진 작업실
+
+이 포크의 Mac용 Studio에서 인물을 자동으로 따거나 단체 사진에서 한 사람만 골라 다른 사진에 합성할 수 있습니다. 얼굴색 보정, 그림자 방향 추정, 조각 보관함을 지원합니다.
+
+**[한국어 사용법과 Mac 빌드 방법](README.ko-studio.md)** · [브라우저용 간편 편집기 소스](easy-studio/studio.html)
+
+아래 원본 프로젝트의 설치 파일에는 이 포크의 추가 기능이 들어 있지 않습니다.
+
+---
+
 <p align="center">
   <a href="https://getartcraft.com/">
     <picture>
