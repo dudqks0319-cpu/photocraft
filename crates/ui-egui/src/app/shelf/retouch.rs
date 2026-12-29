@@ -363,7 +363,7 @@ fn detect(doc: &Document, id: LayerId, helper: &std::path::Path) -> Answer {
             }
         }
     }
-    let n = next.iter().zip(&alpha).filter(|(a, b)| (*a - *b).abs() > 1. / 255.).count();
+    let n = next.iter().zip(&alpha).filter(|(a, b)| (**a * 255.).round() != (**b * 255.).round()).count();
     if n == 0 {
         return Err("마스크 안에서 구분할 수 있는 머리 경계가 없어요. 경계 직접 다듬기를 이용하세요.".into());
     }
@@ -404,11 +404,22 @@ mod tests {
             assert_eq!(doc.layers.len(), expected);
             if name == "mask.psd" {
                 assert!(doc.layers[1].mask.is_some());
-                assert!(doc.layers[2].vector_mask.is_some());
+                let LayerContent::Shape(shape) = &doc.layers[2].content else { panic!("missing CS3 shape") };
+                assert!(!shape.path.subpaths.is_empty());
+                assert!(shape.psd_raw.as_ref().is_some_and(|data| !data.is_empty()));
             }
             let bytes = photocraft_io::export(&doc, name, &Default::default()).unwrap().bytes;
             let reopened = photocraft_io::import(name, &bytes).unwrap().document;
             assert_eq!(reopened.layers.len(), expected);
+            if name == "mask.psd" {
+                let (LayerContent::Shape(a), LayerContent::Shape(b)) = (&doc.layers[2].content, &reopened.layers[2].content) else {
+                    panic!("lost editable shape")
+                };
+                assert_eq!(a.path, b.path);
+                assert_eq!(a.psd_raw, b.psd_raw);
+                let mask_values = |d: &Document| mask_from_surface(Some(&d.layers[1].mask.as_ref().unwrap().surface), d.bounds());
+                assert_eq!(mask_values(&doc), mask_values(&reopened));
+            }
             assert_eq!(reopened.layers.iter().filter(|l| l.vector_mask.is_some()).count(), doc.layers.iter().filter(|l| l.vector_mask.is_some()).count());
             assert_eq!(reopened.bounds(), doc.bounds());
             assert_eq!(reopened.layers.iter().filter(|l| l.mask.is_some()).count(), doc.layers.iter().filter(|l| l.mask.is_some()).count());
