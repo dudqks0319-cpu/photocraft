@@ -72,6 +72,13 @@ func separate(_ width: Int, _ height: Int, target: CGRect?) throws {
         guard let choice else { exit(6) }
         let isolated = try observation.generateScaledMaskForImage(forInstances: IndexSet(integer: choice), from: handler)
         mask = raster(CIImage(cvPixelBuffer: isolated))
+        // Instance confidence leaks into remote background pixels and can make the
+        // entire canvas count towards the cutout's bounds. Keep a soft transition
+        // between uncertain edges and the opaque subject.
+        for i in mask.indices {
+            let coverage = max(0, min(200, Int(mask[i]) - 32))
+            mask[i] = UInt8((coverage * 255 + 100) / 200)
+        }
     } else {
         let refine = CIFilter.edgePreserveUpsample()
         refine.inputImage = CIImage(cgImage: cg)
