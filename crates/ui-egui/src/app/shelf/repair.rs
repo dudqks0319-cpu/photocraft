@@ -102,11 +102,15 @@ pub(super) fn isolate(doc: &Document, layer: &Layer) -> Document {
 pub(super) fn capture(app: &PhotocraftApp) -> Result<Piece, String> {
     let layer = masked(app).ok_or("사용할 사진 마스크가 없어요.")?;
     let doc = &app.session.active().ok_or("사진을 열어 주세요.")?.doc;
+    merged(&isolate(doc, layer))
+}
+
+pub(super) fn merged(doc: &Document) -> Result<Piece, String> {
     let b = doc.bounds();
     if b.is_empty() || b.size().area() > 16_000_000 {
         return Err("마스크 담기는 1,600만 화소까지 지원합니다.".into());
     }
-    let isolated = isolate(doc, layer);
+
     let mut bytes = Vec::with_capacity(b.size().area() as usize * 4);
 
     let mut x0 = b.width() as usize;
@@ -119,7 +123,7 @@ pub(super) fn capture(app: &PhotocraftApp) -> Result<Piece, String> {
     for top in (0..b.height() as usize).step_by(rows) {
         let end = (top + rows).min(b.height() as usize);
         let band = Rect::new(0, top as i32, b.x1, end as i32);
-        let mut rendered = photocraft_compose::render(&isolated, band).to_rgba8().pixels;
+        let mut rendered = photocraft_compose::render(doc, band).to_rgba8().pixels;
         for (i, px) in rendered.chunks_exact_mut(4).enumerate() {
             if px[3] == 0 {
                 px.fill(0);
@@ -135,7 +139,7 @@ pub(super) fn capture(app: &PhotocraftApp) -> Result<Piece, String> {
         bytes.extend_from_slice(&rendered);
     }
     if x1 <= x0 || y1 <= y0 {
-        return Err("마스크에 보이는 부분이 없습니다.".into());
+        return Err("화면에 보이는 부분이 없습니다.".into());
     }
     let width = x1 - x0;
     let height = y1 - y0;

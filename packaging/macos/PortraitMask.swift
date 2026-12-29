@@ -19,6 +19,16 @@ func separate(_ width: Int, _ height: Int, target: CGRect?) throws {
     else { exit(2) }
     let handler = VNImageRequestHandler(cgImage: cg)
     let faces = VNDetectFaceRectanglesRequest()
+    if CommandLine.arguments.count == 4 {
+        try handler.perform([faces])
+        var boxes = [Float]()
+        for face in (faces.results ?? []).prefix(64) {
+            let r = face.boundingBox
+            boxes += [Float(r.minX), Float(1 - r.maxY), Float(r.width), Float(r.height)]
+        }
+        try FileHandle.standardOutput.write(contentsOf: boxes.withUnsafeBytes { Data($0) })
+        return
+    }
     let person = VNGeneratePersonSegmentationRequest()
     person.qualityLevel = .accurate
     person.outputPixelFormat = kCVPixelFormatType_OneComponent8
@@ -129,7 +139,7 @@ func separate(_ width: Int, _ height: Int, target: CGRect?) throws {
 }
 
 alarm(45)
-guard [3,7].contains(CommandLine.arguments.count), let w = Int(CommandLine.arguments[1]), let h = Int(CommandLine.arguments[2]),
+guard ([3,7].contains(CommandLine.arguments.count) || (CommandLine.arguments.count == 4 && CommandLine.arguments[3] == "hair")), let w = Int(CommandLine.arguments[1]), let h = Int(CommandLine.arguments[2]),
       w > 0, h > 0, w <= 32768, h <= 32768, w * h <= 16_000_000 else { exit(2) }
 if #available(macOS 14, *) {
     var target: CGRect?

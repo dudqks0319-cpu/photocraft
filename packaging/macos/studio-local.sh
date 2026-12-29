@@ -17,11 +17,11 @@ cp "$root/assets/app-icon/photocraft.icns" "$res/PhotoCraft.icns"
 cp "$root"/{LICENSE-MIT,LICENSE-APACHE,NOTICE,ATTRIBUTION.md,README.ko-studio.md,easy-studio/studio.html} "$res/"
 version=$(awk -F '"' '/^version = "/ {print $2;exit}' "$root/Cargo.toml")
 revision=$(git -C "$root" rev-parse --short=10 HEAD)
-sed -e "s/@SHORT_VERSION@/$version/g" -e "s/@VERSION@/$version-ko.5/g" \
-    -e "s/@BUILD_SHA@/$revision-ko.5/g" \
+sed -e "s/@SHORT_VERSION@/$version/g" -e "s/@VERSION@/$version-ko.6/g" \
+    -e "s/@BUILD_SHA@/$revision-ko.6/g" \
     -e 's#<string>ai.storyteller.photocraft</string>#<string>local.photocraft.studio2</string>#' \
     "$root/packaging/macos/Info.plist.in" > "$bundle/Contents/Info.plist"
-plutil -replace CFBundleVersion -string "24605" "$bundle/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "24606" "$bundle/Contents/Info.plist"
 for key in CFBundleDisplayName CFBundleName CFBundleExecutable; do
     plutil -replace "$key" -string 'PhotoCraft Studio' "$bundle/Contents/Info.plist"
 done

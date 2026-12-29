@@ -3,6 +3,7 @@ mod face;
 #[cfg(target_os = "macos")]
 mod portrait;
 mod repair;
+mod retouch;
 use super::PhotocraftApp;
 use serde_json::json;
 use std::sync::Arc;
@@ -21,6 +22,7 @@ struct Piece {
 struct Shelf {
     pieces: Vec<Piece>,
     inspection: Option<Inspection>,
+    retouch: Option<retouch::Pending>,
     #[cfg(target_os = "macos")]
     pending: Option<portrait::Pending>,
     shadow: u8,
@@ -377,6 +379,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, tab: usize) {
             ui.small("임시 보관 · 최대 8개 · 8비트 RGBA");
         }
     });
+    retouch::controls(app, ui, &mut shelf);
     repair::controls(app, ui, &mut shelf);
     let mut remove = None;
     ui.horizontal_wrapped(|ui| {
