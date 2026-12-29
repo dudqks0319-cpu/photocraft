@@ -10,6 +10,7 @@ pub(super) type Pending = Arc<Mutex<mpsc::Receiver<Result<Piece, String>>>>;
 pub(super) fn start(app: &PhotocraftApp, ctx: egui::Context, single: bool) -> Result<Pending, String> {
     let state = app.session.active().ok_or("사진을 먼저 열어 주세요.")?;
     let layer = state.active_layer.and_then(|id| state.doc.layer(id)).and_then(|l| l.surface()).ok_or("인물이 있는 사진 레이어를 선택하세요.")?;
+    let source = super::repair::Source::current(app).ok_or("마스크가 없는 원본 사진 레이어를 선택하세요.")?;
     let bounds = state.doc.bounds();
     let (w, h) = (bounds.width(), bounds.height());
     if w == 0 || h == 0 || w.max(h) > 32768 || u64::from(w) * u64::from(h) > 16_000_000 {
@@ -34,7 +35,7 @@ pub(super) fn start(app: &PhotocraftApp, ctx: egui::Context, single: bool) -> Re
         .name("portrait-mask".into())
         .spawn(move || {
             let rgba = photocraft_algo::selection::rgba8_image(&surface, bounds).into_flattened();
-            let _ = tx.send(separate_target(&helper, w, h, rgba, target));
+            let _ = tx.send(separate_with_source(&helper, w, h, rgba, target, Some(source)));
             ctx.request_repaint();
         })
         .map_err(|e| e.to_string())?;
@@ -46,7 +47,19 @@ pub(super) fn separate(helper: &std::path::Path, w: u32, h: u32, pixels: Vec<u8>
     separate_target(helper, w, h, pixels, None)
 }
 
-pub(super) fn separate_target(helper: &std::path::Path, w: u32, h: u32, mut pixels: Vec<u8>, target: Option<[i32; 4]>) -> Result<Piece, String> {
+#[cfg(test)]
+pub(super) fn separate_target(helper: &std::path::Path, w: u32, h: u32, pixels: Vec<u8>, target: Option<[i32; 4]>) -> Result<Piece, String> {
+    separate_with_source(helper, w, h, pixels, target, None)
+}
+
+pub(super) fn separate_with_source(
+    helper: &std::path::Path,
+    w: u32,
+    h: u32,
+    mut pixels: Vec<u8>,
+    target: Option<[i32; 4]>,
+    source: Option<super::repair::Source>,
+) -> Result<Piece, String> {
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 16_000_000 || pixels.len() != w as usize * h as usize * 4 {
         return Err("사진 크기를 확인하세요.".into());
     }
@@ -82,7 +95,9 @@ pub(super) fn separate_target(helper: &std::path::Path, w: u32, h: u32, mut pixe
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
     for (i, (p, &m)) in pixels.chunks_exact_mut(4).zip(&output.stdout[16..]).enumerate() {
         p[3] = ((u16::from(p[3]) * u16::from(m) + 127) / 255) as u8;
-        if p[3] > 0 {
+        if p[3] == 0 {
+            p.fill(0);
+        } else {
             let (x, y) = (i as u32 % w, i as u32 / w);
             x0 = x0.min(x);
             y0 = y0.min(y);
@@ -103,5 +118,14 @@ pub(super) fn separate_target(helper: &std::path::Path, w: u32, h: u32, mut pixe
     pixels.shrink_to_fit();
     let face =
         (face[2] > 0.0 && face[3] > 0.0).then_some([face[0] * w as f32 - x0 as f32, face[1] * h as f32 - y0 as f32, face[2] * w as f32, face[3] * h as f32]);
-    Ok(Piece { width, height, pixels: Arc::new(pixels), face, preview: None })
+    let repair = source.map(|source| {
+        let mut mask = Vec::with_capacity((width * height) as usize);
+        for y in y0..y1 {
+            let at = 16 + (y * w + x0) as usize;
+            mask.extend_from_slice(&output.stdout[at..at + width as usize]);
+        }
+        let area = photocraft_geom::Rect::new(x0 as i32, y0 as i32, x1 as i32, y1 as i32);
+        Arc::new(super::repair::Repair { source, area, mask })
+    });
+    Ok(Piece { width, height, pixels: Arc::new(pixels), face, preview: None, repair })
 }

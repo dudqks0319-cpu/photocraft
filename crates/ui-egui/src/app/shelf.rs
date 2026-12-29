@@ -2,6 +2,7 @@
 mod face;
 #[cfg(target_os = "macos")]
 mod portrait;
+mod repair;
 use super::PhotocraftApp;
 use serde_json::json;
 use std::sync::Arc;
@@ -13,11 +14,13 @@ struct Piece {
     pixels: Arc<Vec<u8>>,
     face: Option<[f32; 4]>,
     preview: Option<egui::TextureHandle>,
+    repair: Option<Arc<repair::Repair>>,
 }
 
 #[derive(Clone, Default)]
 struct Shelf {
     pieces: Vec<Piece>,
+    inspection: Option<Inspection>,
     #[cfg(target_os = "macos")]
     pending: Option<portrait::Pending>,
     shadow: u8,
@@ -57,18 +60,45 @@ fn capture(app: &PhotocraftApp) -> Result<Piece, String> {
     let state = app.session.active().ok_or("사진을 먼저 열어 주세요.")?;
     let doc = &state.doc;
     let selection = doc.selection.as_ref().ok_or("먼저 사진에서 영역을 선택하세요.")?;
-    let layer = state.active_layer.and_then(|id| doc.layer(id)).and_then(|l| l.surface()).ok_or("사진 또는 그림 레이어를 선택하세요.")?;
+    let current = state.active_layer.and_then(|id| doc.layer(id)).ok_or("사진 레이어를 선택하세요.")?;
+    if !current.visible {
+        return Err("숨긴 레이어에서는 담을 수 없습니다.".into());
+    }
+    let layer = current.surface().ok_or("사진 또는 그림 레이어를 선택하세요.")?;
     let b = selection.content_bounds().intersect(&doc.bounds());
     let (width, height) = (b.width(), b.height());
     if u64::from(width) * u64::from(height) > 16_000_000 {
         return Err("조각 한 개는 1600만 화소 이하로 선택하세요.".into());
     }
-    let clip = photocraft_engine::edit_cmds::lift(layer, Some(selection), doc.bounds()).map_err(|err| err.to_string())?;
-    let pixels = photocraft_algo::selection::rgba8_image(&clip.surface, b).into_flattened();
+    let mut pixels = if current.mask.is_some() || current.vector_mask.is_some() {
+        // Never lift the underlying photograph through a mask.
+        let isolated = repair::isolate(doc, current);
+        let mut rgba = Vec::with_capacity(b.size().area() as usize * 4);
+        let rows = (512_000 / width.max(1)).max(1) as i32;
+        for y in (b.y0..b.y1).step_by(rows as usize) {
+            let band = photocraft_geom::Rect::new(b.x0, y, b.x1, y.saturating_add(rows).min(b.y1));
+            let mut bytes = photocraft_compose::render(&isolated, band).to_rgba8().pixels;
+            for (px, alpha) in bytes.chunks_exact_mut(4).zip(photocraft_algo::selection::mask_from_surface(Some(selection), band)) {
+                px[3] = (f32::from(px[3]) * alpha).round() as u8;
+            }
+            rgba.extend_from_slice(&bytes);
+        }
+        rgba
+    } else {
+        let clip = photocraft_engine::edit_cmds::lift(layer, Some(selection), doc.bounds()).map_err(|err| err.to_string())?;
+        photocraft_algo::selection::rgba8_image(&clip.surface, b).into_flattened()
+    };
+    for p in pixels.chunks_exact_mut(4).filter(|p| p[3] == 0) {
+        p.fill(0);
+    }
     if !pixels.chunks_exact(4).any(|p| p[3] != 0) {
         return Err("선택한 레이어가 투명합니다.".into());
     }
-    Ok(Piece { width, height, pixels: Arc::new(pixels), face: None, preview: None })
+    let repair = repair::Source::current(app).map(|source| {
+        let mask = photocraft_algo::selection::mask_from_surface(Some(selection), b).into_iter().map(|v| (v.clamp(0., 1.) * 255.).round() as u8).collect();
+        Arc::new(repair::Repair { source, area: b, mask })
+    });
+    Ok(Piece { width, height, pixels: Arc::new(pixels), face: None, preview: None, repair })
 }
 
 fn fit(piece: &Piece, bounds: photocraft_geom::Rect) -> Piece {
@@ -83,7 +113,7 @@ fn fit(piece: &Piece, bounds: photocraft_geom::Rect) -> Piece {
     let original = photocraft_raster::Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, r, &piece.pixels);
     let small = resize_surface_in_canvas(&original, scale, scale, Resample::Lanczos, r);
     let pixels = photocraft_algo::selection::rgba8_image(&small, photocraft_geom::Rect::new(0, 0, width as i32, height as i32)).into_flattened();
-    Piece { width, height, pixels: Arc::new(pixels), face: None, preview: None }
+    Piece { width, height, pixels: Arc::new(pixels), face: None, preview: None, repair: None }
 }
 
 fn paste(app: &mut PhotocraftApp, piece: &Piece, tone: Option<([f32; 3], [f32; 3], f32, bool)>) -> Result<(), String> {
@@ -110,16 +140,49 @@ fn paste(app: &mut PhotocraftApp, piece: &Piece, tone: Option<([f32; 3], [f32; 3
     };
     let old = (*app.session.clipboard).replace(clip);
     app.clip_read_for_paste = true;
-    let result = app.run("edit.paste", json!({}));
+    // A shelf piece always becomes a new layer, even after editing a mask.
+    let result = app.run("edit.paste", json!({"target":"pixels"}));
     app.clip_read_for_paste = false;
     *app.session.clipboard = old;
     result.map(|_| ())
 }
 
-fn preview(piece: &Piece, ctx: &egui::Context) -> egui::TextureHandle {
+#[derive(Clone)]
+struct Inspection {
+    texture: egui::TextureHandle,
+    backdrop: usize,
+    label: String,
+}
+
+fn inspect(ctx: &egui::Context, inspection: &mut Inspection) -> bool {
+    let mut visible = true;
+    let room = ctx.content_rect().size();
+    let size = inspection.texture.size_vec2();
+    let scale = ((room.x - 60.) / size.x).min((room.y - 150.) / size.y).clamp(0.05, 1.5);
+    egui::Window::new(inspection.label.as_str())
+        .id(egui::Id::unique("studio-cutout-preview"))
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut visible)
+        .default_pos(ctx.content_rect().center() - size * scale * 0.5 - egui::vec2(0., 40.))
+        .show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (i, label) in ["어두운 배경", "밝은 배경", "초록 배경"].iter().enumerate() {
+                    ui.selectable_value(&mut inspection.backdrop, i, *label);
+                }
+            });
+            let color = [egui::Color32::from_gray(26), egui::Color32::WHITE, egui::Color32::from_rgb(22, 176, 108)][inspection.backdrop];
+            egui::Frame::NONE.fill(color).show(ui, |ui| {
+                ui.image((inspection.texture.id(), size * scale));
+            });
+        });
+    visible
+}
+
+fn preview(piece: &Piece, ctx: &egui::Context, limit: usize) -> egui::TextureHandle {
     let width = piece.width as usize;
     let height = piece.height as usize;
-    let step = width.max(height).div_ceil(120).max(1);
+    let step = width.max(height).div_ceil(limit).max(1);
     let size = [width.div_ceil(step), height.div_ceil(step)];
     let mut thumbnail = Vec::with_capacity(size[0] * size[1] * 4);
     for y in (0..height).step_by(step) {
@@ -131,9 +194,13 @@ fn preview(piece: &Piece, ctx: &egui::Context) -> egui::TextureHandle {
     ctx.load_texture("studio-cutout", egui::ColorImage::from_rgba_unmultiplied(size, &thumbnail), egui::TextureOptions::LINEAR)
 }
 
+fn retained_bytes(piece: &Piece) -> usize {
+    piece.pixels.len() + piece.repair.as_ref().map_or(0, |r| r.mask.len())
+}
+
 fn store(shelf: &mut Shelf, result: Result<Piece, String>, automatic: bool) {
     shelf.message = match result {
-        Ok(p) if shelf.pieces.len() < 8 && shelf.pieces.iter().map(|piece| piece.pixels.len()).sum::<usize>() + p.pixels.len() <= 128_000_000 => {
+        Ok(p) if shelf.pieces.len() < 8 && shelf.pieces.iter().map(retained_bytes).sum::<usize>() + retained_bytes(&p) <= 128_000_000 => {
             let detected = p.face.is_some();
             shelf.pieces.push(p);
             if automatic && detected {
@@ -280,6 +347,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, tab: usize) {
             ui.menu_button("보관함 비우기", |ui| {
                 if ui.button("조각과 색상 표본 모두 삭제").clicked() {
                     shelf.pieces.clear();
+                    shelf.inspection = None;
                     #[cfg(target_os = "macos")]
                     {
                         shelf.pending = None;
@@ -309,11 +377,12 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, tab: usize) {
             ui.small("임시 보관 · 최대 8개 · 8비트 RGBA");
         }
     });
+    repair::controls(app, ui, &mut shelf);
     let mut remove = None;
     ui.horizontal_wrapped(|ui| {
         for (i, piece) in shelf.pieces.iter_mut().enumerate() {
             if piece.preview.is_none() {
-                piece.preview = Some(preview(piece, ui.ctx()));
+                piece.preview = Some(preview(piece, ui.ctx(), 120));
             }
             if let Some(texture) = &piece.preview {
                 let size = texture.size_vec2();
@@ -322,6 +391,25 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, tab: usize) {
                 });
             }
             ui.menu_button(format!("조각 {} · {}×{}", i + 1, piece.width, piece.height), |ui| {
+                if ui.button("크게 미리보기").clicked() {
+                    shelf.inspection = Some(Inspection {
+                        texture: preview(piece, ui.ctx(), 1280),
+                        backdrop: 0,
+                        label: format!("조각 {} 미리보기 · {}×{}", i + 1, piece.width, piece.height),
+                    });
+                    ui.close();
+                }
+                if let Some(repair) = &piece.repair {
+                    ui.menu_button("누끼 수정 사본", |ui| {
+                        ui.label("원본은 그대로 두고 새 탭에서 수정합니다.");
+                        ui.label("PSD·작업 파일에는 숨긴 배경도 포함됩니다.");
+                        if ui.button("원본 배경을 포함해 열기").clicked() {
+                            shelf.message =
+                                repair::open(app, repair).map_or_else(|e| e, |()| "부분 따기에서 고칠 곳을 선택하고 복원 또는 숨기기를 누르세요.".into());
+                            ui.close();
+                        }
+                    });
+                }
                 if ui.button("배경 크기에 맞춰 붙이기").on_hover_text("큰 조각만 비율을 유지해 줄여요. 보관함 원본은 그대로 남아요.").clicked()
                 {
                     if let Some(state) = app.session.active() {
@@ -378,7 +466,13 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, tab: usize) {
     });
     if let Some(i) = remove {
         shelf.pieces.remove(i);
+        shelf.inspection = None;
         shelf.message.clear();
+    }
+    if let Some(view) = &mut shelf.inspection
+        && !inspect(ui.ctx(), view)
+    {
+        shelf.inspection = None;
     }
     ui.ctx().data_mut(|d| d.insert_temp(id, shelf));
 }
@@ -471,7 +565,14 @@ mod portrait_tests {
 
     #[test]
     fn studio_face_preserves_clothes_and_alpha() {
-        let p = Piece { width: 100, height: 150, pixels: Arc::new([164, 123, 102, 231].repeat(15000)), face: Some([10., 10., 80., 80.]), preview: None };
+        let p = Piece {
+            width: 100,
+            height: 150,
+            pixels: Arc::new([164, 123, 102, 231].repeat(15000)),
+            face: Some([10., 10., 80., 80.]),
+            preview: None,
+            repair: None,
+        };
         let adjusted = face::adjust(&p, [200., 150., 140.], 0.5).unwrap();
         assert_ne!(&p.pixels[20200..20203], &adjusted.pixels[20200..20203]);
         assert_eq!(&p.pixels[36000..], &adjusted.pixels[36000..]);
@@ -498,7 +599,7 @@ mod portrait_tests {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.run("file.new", json!({"width":240,"height":160,"background":"white"})).unwrap();
         assert!(shadow(&mut app, 30).is_err());
-        let p = Piece { width: 320, height: 320, pixels: Arc::new([60, 90, 120, 255].repeat(320 * 320)), face: None, preview: None };
+        let p = Piece { width: 320, height: 320, pixels: Arc::new([60, 90, 120, 255].repeat(320 * 320)), face: None, preview: None, repair: None };
         let reduced = fit(&p, app.session.active().unwrap().doc.bounds());
         assert!(reduced.width < 160 && reduced.width == reduced.height);
         paste(&mut app, &reduced, None).unwrap();
